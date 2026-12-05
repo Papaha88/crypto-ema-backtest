@@ -1,0 +1,90 @@
+"""
+Скачивает свечи с Binance (публичное API: бесплатно, без регистрации и ключей)
+и сохраняет их в data/<SYMBOL>_<INTERVAL>.csv.
+
+Повторный запуск докачивает только новые свечи.
+
+Запуск:
+    python fetch_binance.py                 # BTCUSDT и ETHUSDT
+    python fetch_binance.py SOLUSDT XRPUSDT # любые пары
+"""
+import sys
+import time
+from pathlib import Path
+
+import pandas as pd
+import requests
+
+INTERVAL = "1h"          # таймфрейм: 1m, 5m, 15m, 1h, 4h, 1d ...
+START = "2020-01-01"     # с какой даты качать историю
+DEFAULT_SYMBOLS = ["BTCUSDT", "ETHUSDT"]
+
+# Основной адрес и запасной (только рыночные данные)
+BASE_URLS = ["https://api.binance.com", "https://data-api.binance.vision"]
+DATA_DIR = Path(__file__).parent / "data"
+HOUR_MS = 60 * 60 * 1000
+
+
+def get_klines(symbol: str, start_ms: int, limit: int = 1000) -> list:
+    """Одна порция свечей (до 1000 штук) начиная с start_ms."""
+    last_error = None
+    for base in BASE_URLS:
+        try:
+            r = requests.get(
+                f"{base}/api/v3/klines",
+                params={"symbol": symbol, "interval": INTERVAL,
+                        "startTime": start_ms, "limit": limit},
+                timeout=20,
+            )
+            r.raise_for_status()
+            return r.json()
+        except requests.RequestException as e:
+            last_error = e
+    raise RuntimeError(f"Binance недоступен: {last_error}")
+
+
+def fetch(symbol: str) -> Path:
+    DATA_DIR.mkdir(exist_ok=True)
+    path = DATA_DIR / f"{symbol}_{INTERVAL}.csv"
+
+    old = None
+    if path.exists():
+        old = pd.read_csv(path)
+        start_ms = int(old["open_time"].iloc[-1]) + 1
+    else:
+        start_ms = int(pd.Timestamp(START, tz="UTC").timestamp() * 1000)
+
+    now_ms = int(time.time() * 1000)
+    rows = []
+    while start_ms < now_ms:
+        batch = get_klines(symbol, start_ms)
+        if not batch:
+            break
+        rows.extend(batch)
+        start_ms = batch[-1][0] + 1
+        last = pd.to_datetime(batch[-1][0], unit="ms")
+        print(f"\r{symbol}: скачано {len(rows)} свечей, дошли до {last:%Y-%m-%d}", end="")
+        if len(batch) < 1000:
+            break
+        time.sleep(0.2)  # не нагружаем API
+    print()
+
+    new = pd.DataFrame(
+        [r[:7] for r in rows],
+        columns=["open_time", "open", "high", "low", "close", "volume", "close_time"],
+    )
+    # последнюю свечу Binance отдаёт незакрытой: выкидываем всё, что ещё не закрылось
+    new = new[new["close_time"] < now_ms].drop(columns="close_time")
+    new["time"] = pd.to_datetime(new["open_time"], unit="ms").dt.strftime("%Y-%m-%d %H:%M")
+    new = new[["time", "open_time", "open", "high", "low", "close", "volume"]]
+
+    df = new if old is None else pd.concat([old, new], ignore_index=True)
+    df = df.drop_duplicates("open_time").sort_values("open_time")
+    df.to_csv(path, index=False)
+    print(f"{symbol}: в файле {len(df)} свечей, с {df['time'].iloc[0]} по {df['time'].iloc[-1]} (UTC) -> {path.name}")
+    return path
+
+
+if __name__ == "__main__":
+    for s in sys.argv[1:] or DEFAULT_SYMBOLS:
+        fetch(s.upper())

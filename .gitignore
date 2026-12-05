@@ -1,0 +1,21 @@
+# Окружение Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Секреты (API-ключи бирж и т.п.) - никогда не заливать
+.env
+*.key
+secrets*.json
+
+# Данные скачиваются скриптом fetch_binance.py, в репозиторий не кладём
+data/
+
+# Списки сделок пересчитываются бэктестом; график оставляем для README
+results/*.csv
+
+# Служебное
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
