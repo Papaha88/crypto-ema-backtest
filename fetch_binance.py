@@ -5,34 +5,32 @@
 Повторный запуск докачивает только новые свечи.
 
 Запуск:
-    python fetch_binance.py                 # BTCUSDT и ETHUSDT
-    python fetch_binance.py SOLUSDT XRPUSDT # любые пары
+    python fetch_binance.py                        # BTCUSDT и ETHUSDT, часовые свечи
+    python fetch_binance.py SOLUSDT XRPUSDT        # любые пары
+    python fetch_binance.py --interval 1d ADAUSDT  # другой таймфрейм
 """
-import sys
+import argparse
 import time
 from pathlib import Path
 
 import pandas as pd
 import requests
 
-INTERVAL = "1h"          # таймфрейм: 1m, 5m, 15m, 1h, 4h, 1d ...
+INTERVAL = "1h"          # таймфрейм по умолчанию: 1m, 5m, 15m, 1h, 4h, 1d ...
 START = "2020-01-01"     # с какой даты качать историю
 DEFAULT_SYMBOLS = ["BTCUSDT", "ETHUSDT"]
 
 # Основной адрес и запасной (только рыночные данные)
 BASE_URLS = ["https://api.binance.com", "https://data-api.binance.vision"]
 DATA_DIR = Path(__file__).parent / "data"
-HOUR_MS = 60 * 60 * 1000
-
-
-def get_klines(symbol: str, start_ms: int, limit: int = 1000) -> list:
+def get_klines(symbol: str, start_ms: int, interval: str = INTERVAL, limit: int = 1000) -> list:
     """Одна порция свечей (до 1000 штук) начиная с start_ms."""
     last_error = None
     for base in BASE_URLS:
         try:
             r = requests.get(
                 f"{base}/api/v3/klines",
-                params={"symbol": symbol, "interval": INTERVAL,
+                params={"symbol": symbol, "interval": interval,
                         "startTime": start_ms, "limit": limit},
                 timeout=20,
             )
@@ -43,9 +41,9 @@ def get_klines(symbol: str, start_ms: int, limit: int = 1000) -> list:
     raise RuntimeError(f"Binance недоступен: {last_error}")
 
 
-def fetch(symbol: str) -> Path:
+def fetch(symbol: str, interval: str = INTERVAL) -> Path:
     DATA_DIR.mkdir(exist_ok=True)
-    path = DATA_DIR / f"{symbol}_{INTERVAL}.csv"
+    path = DATA_DIR / f"{symbol}_{interval}.csv"
 
     old = None
     if path.exists():
@@ -57,7 +55,7 @@ def fetch(symbol: str) -> Path:
     now_ms = int(time.time() * 1000)
     rows = []
     while start_ms < now_ms:
-        batch = get_klines(symbol, start_ms)
+        batch = get_klines(symbol, start_ms, interval)
         if not batch:
             break
         rows.extend(batch)
@@ -86,5 +84,9 @@ def fetch(symbol: str) -> Path:
 
 
 if __name__ == "__main__":
-    for s in sys.argv[1:] or DEFAULT_SYMBOLS:
-        fetch(s.upper())
+    parser = argparse.ArgumentParser(description="Загрузка свечей с Binance")
+    parser.add_argument("symbols", nargs="*", default=DEFAULT_SYMBOLS, help="пары, например BTCUSDT")
+    parser.add_argument("--interval", default=INTERVAL, help="таймфрейм: 1h, 4h, 1d ...")
+    args = parser.parse_args()
+    for s in args.symbols:
+        fetch(s.upper(), args.interval)
