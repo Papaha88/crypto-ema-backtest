@@ -2,12 +2,13 @@
 Скачивает свечи с Binance (публичное API: бесплатно, без регистрации и ключей)
 и сохраняет их в data/<SYMBOL>_<INTERVAL>.csv.
 
-Повторный запуск докачивает только новые свечи.
+Повторный запуск докачивает только новые свечи (и начало истории, если --start раньше, чем в файле).
 
 Запуск:
-    python fetch_binance.py                        # BTCUSDT и ETHUSDT, часовые свечи
-    python fetch_binance.py SOLUSDT XRPUSDT        # любые пары
-    python fetch_binance.py --interval 1d ADAUSDT  # другой таймфрейм
+    python fetch_binance.py                                 # BTCUSDT и ETHUSDT, часовые свечи
+    python fetch_binance.py SOLUSDT XRPUSDT                 # любые пары
+    python fetch_binance.py --interval 1d ADAUSDT           # другой таймфрейм
+    python fetch_binance.py --interval 1d --start 2019-01-01 BTCUSDT  # другая дата начала
 """
 import argparse
 import time
@@ -23,6 +24,8 @@ DEFAULT_SYMBOLS = ["BTCUSDT", "ETHUSDT"]
 # Основной адрес и запасной (только рыночные данные)
 BASE_URLS = ["https://api.binance.com", "https://data-api.binance.vision"]
 DATA_DIR = Path(__file__).parent / "data"
+
+
 def get_klines(symbol: str, start_ms: int, interval: str = INTERVAL, limit: int = 1000) -> list:
     """Одна порция свечей (до 1000 штук) начиная с start_ms."""
     last_error = None
@@ -41,24 +44,14 @@ def get_klines(symbol: str, start_ms: int, interval: str = INTERVAL, limit: int 
     raise RuntimeError(f"Binance недоступен: {last_error}")
 
 
-def fetch(symbol: str, interval: str = INTERVAL) -> Path:
-    DATA_DIR.mkdir(exist_ok=True)
-    path = DATA_DIR / f"{symbol}_{interval}.csv"
-
-    old = None
-    if path.exists():
-        old = pd.read_csv(path)
-        start_ms = int(old["open_time"].iloc[-1]) + 1
-    else:
-        start_ms = int(pd.Timestamp(START, tz="UTC").timestamp() * 1000)
-
-    now_ms = int(time.time() * 1000)
+def download(symbol: str, interval: str, start_ms: int, end_ms: int) -> list:
+    """Все свечи с открытием в [start_ms, end_ms), порциями по 1000."""
     rows = []
-    while start_ms < now_ms:
+    while start_ms < end_ms:
         batch = get_klines(symbol, start_ms, interval)
         if not batch:
             break
-        rows.extend(batch)
+        rows.extend(b for b in batch if b[0] < end_ms)
         start_ms = batch[-1][0] + 1
         last = pd.to_datetime(batch[-1][0], unit="ms")
         print(f"\r{symbol}: скачано {len(rows)} свечей, дошли до {last:%Y-%m-%d}", end="")
@@ -66,6 +59,25 @@ def fetch(symbol: str, interval: str = INTERVAL) -> Path:
             break
         time.sleep(0.2)  # не нагружаем API
     print()
+    return rows
+
+
+def fetch(symbol: str, interval: str = INTERVAL, start: str = START) -> Path:
+    DATA_DIR.mkdir(exist_ok=True)
+    path = DATA_DIR / f"{symbol}_{interval}.csv"
+    start_ms = int(pd.Timestamp(start, tz="UTC").timestamp() * 1000)
+    now_ms = int(time.time() * 1000)
+
+    old = None
+    rows = []
+    if path.exists():
+        old = pd.read_csv(path)
+        first = int(old["open_time"].iloc[0])
+        if start_ms < first:            # просят историю раньше, чем есть в файле: докачиваем начало
+            rows += download(symbol, interval, start_ms, first)
+        rows += download(symbol, interval, int(old["open_time"].iloc[-1]) + 1, now_ms)
+    else:
+        rows += download(symbol, interval, start_ms, now_ms)
 
     new = pd.DataFrame(
         [r[:7] for r in rows],
@@ -87,6 +99,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Загрузка свечей с Binance")
     parser.add_argument("symbols", nargs="*", default=DEFAULT_SYMBOLS, help="пары, например BTCUSDT")
     parser.add_argument("--interval", default=INTERVAL, help="таймфрейм: 1h, 4h, 1d ...")
+    parser.add_argument("--start", default=START, help="с какой даты качать, например 2019-01-01")
     args = parser.parse_args()
     for s in args.symbols:
-        fetch(s.upper(), args.interval)
+        fetch(s.upper(), args.interval, args.start)
